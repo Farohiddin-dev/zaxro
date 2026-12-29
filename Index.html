@@ -1,0 +1,539 @@
+```html
+<!DOCTYPE html>
+<html lang="uz">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Zaxro — So‘zlardan atirgul</title>
+<style>
+  html, body {
+    margin: 0;
+    height: 100%;
+    overflow: hidden;
+    background: #0d0208;
+    font-family: system-ui, -apple-system, sans-serif;
+    color: #ffe3ee;
+  }
+  canvas {
+    display: block;
+    touch-action: none;
+  }
+  #ui {
+    position: fixed;
+    left: 12px;
+    right: 12px;
+    bottom: 20px;
+    display: flex;
+    gap: 10px;
+    justify-content: center;
+    align-items: center;
+    z-index: 10;
+  }
+  .badge {
+    font: 600 15px system-ui, sans-serif;
+    color: #ffe699;
+    background: rgba(65, 10, 28, 0.72);
+    border: 1px solid rgba(255, 180, 120, 0.45);
+    border-radius: 999px;
+    padding: 10px 18px;
+    backdrop-filter: blur(8px);
+    letter-spacing: 0.4px;
+    box-shadow: 0 4px 20px rgba(255, 40, 90, 0.25);
+  }
+  #err {
+    position: fixed;
+    inset: 40% 20px auto;
+    text-align: center;
+    color: #ff9cb8;
+  }
+</style>
+</head>
+<body>
+<div id="ui">
+  <span class="badge">🌹 Zaxro</span>
+</div>
+<div id="err"></div>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+
+const $ = id => document.getElementById(id);
+
+// Doimiy, o'zgartirib bo'lmaydigan ism
+const FIXED_NAME = 'Zaxro';
+
+const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+const DPR = Math.min(devicePixelRatio, 2);
+renderer.setPixelRatio(DPR);
+document.body.prepend(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x0d0208);
+scene.fog = new THREE.Fog(0x0d0208, 10, 22);
+
+const camera = new THREE.PerspectiveCamera(40, 1, 0.05, 200);
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+controls.enablePan = false;
+controls.enabled = false;
+
+const composer = new EffectComposer(renderer);
+composer.addPass(new RenderPass(scene, camera));
+const bloomPass = new UnrealBloomPass(new THREE.Vector2(512, 512), 0.38, 0.4, 0.35);
+composer.addPass(bloomPass);
+composer.addPass(new OutputPass());
+
+const R = (a = 1, b = 0) => b + Math.random() * (a - b);
+const clamp = x => Math.min(1, Math.max(0, x));
+const ease = x => { x = clamp(x); return x * x * (3 - 2 * x); };
+const mix = (a, b, t) => a + (b - a) * t;
+
+/* ---------- glitter shader ---------- */
+const uni = { uT: { value: 0 }, uA: { value: 0 }, uPx: { value: 400 } };
+
+function glitter(pos, color, size, opacity = 1) {
+  const n = pos.length / 3;
+  const start = new Float32Array(n * 3);
+  const seed = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    const a = R(6.283), b = Math.acos(R(1, -1)), r = R(9, 3);
+    start.set([r * Math.sin(b) * Math.cos(a), r * Math.cos(b), r * Math.sin(b) * Math.sin(a)], i * 3);
+    seed[i] = R();
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  g.setAttribute('aStart', new THREE.BufferAttribute(start, 3));
+  g.setAttribute('aSeed', new THREE.BufferAttribute(seed, 1));
+  const m = new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    uniforms: { ...uni, uC: { value: new THREE.Color(color) }, uS: { value: size }, uO: { value: opacity } },
+    vertexShader: `
+      attribute vec3 aStart;
+      attribute float aSeed;
+      uniform float uT, uA, uPx, uS;
+      varying float vB;
+      void main() {
+        float k = clamp(uA * 1.6 - aSeed * 0.6, 0.0, 1.0);
+        k = k * k * (3.0 - 2.0 * k);
+        vec3 p = mix(aStart, position, k);
+        float w = (1.0 - k) * 3.0;
+        p.xz = mat2(cos(w), -sin(w), sin(w), cos(w)) * p.xz;
+        vec4 mv = modelViewMatrix * vec4(p, 1.0);
+        gl_Position = projectionMatrix * mv;
+        vB = 0.45 + 0.55 * pow(0.5 + 0.5 * sin(uT * 2.5 + aSeed * 60.0), 3.0);
+        gl_PointSize = min(uS * uPx * (0.5 + aSeed) / -mv.z, 14.0);
+      }`,
+    fragmentShader: `
+      uniform vec3 uC;
+      uniform float uO;
+      varying float vB;
+      void main() {
+        float d = length(gl_PointCoord - 0.5);
+        if (d > 0.5) discard;
+        gl_FragColor = vec4(uC * vB, smoothstep(0.5, 0.05, d) * uO);
+      }`
+  });
+  const p = new THREE.Points(g, m);
+  p.frustumCulled = false;
+  return p;
+}
+
+/* ---------- text textures (mayda va qizil gradientli yozuvlar, qora fonsiz) ---------- */
+const PHRASES = [
+  'Men seni sevaman', 'I love you', 'Seni seviyorum', 'Мен сени сүйөм', 'Я тебя люблю',
+  'Je t’aime', 'Te amo', 'Ich liebe dich', 'Ti amo', '愛してる', '사랑해', '我爱你',
+  'أحبك', 'دوستت دارم', 'Σ’ αγαπώ', 'मैं तुमसे प्यार करता हूँ', 'Nakupenda', 'Eu te amo',
+  'Kocham cię', 'Szeretlek', 'Ik hou van jou', 'Мен сені сүйемін', 'Ман туро дӯст медорам',
+  'Jeg elsker deg', 'S’agapo', 'Mahal kita'
+];
+
+const G = 12, TS = 1024;
+const textures = Array.from({ length: G }, () => {
+  const c = document.createElement('canvas');
+  c.width = c.height = TS;
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  t.anisotropy = renderer.capabilities.getMaxAnisotropy();
+  return t;
+});
+
+function measure(i) {
+  const a = [0, 0, 0], b = [0, 0, 0];
+  const path = (n, f) => {
+    let d = 0;
+    for (let k = 0; k <= n; k++) {
+      surface(i, ...f(k / n), 1, b);
+      if (k) d += Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
+      a.splice(0, 3, ...b);
+    }
+    return d;
+  };
+  return { L: path(20, q => [0, q]), W: v => path(20, q => [q * 2 - 1, v]) };
+}
+
+function drawTextures() {
+  textures.forEach((t, g) => {
+    const c = t.image;
+    const x = c.getContext('2d');
+    const m = measure(Math.min(N - 1, Math.round((g + 0.5) * N / G)));
+
+    x.clearRect(0, 0, TS, TS);
+
+    // Barcha barglar uchun bir xilda sal to'qroq qizil fon
+    x.fillStyle = '#6b0720';
+    x.fillRect(0, 0, TS, TS);
+
+    // Yozuvlar yana ham mayda va zich
+    const pitch = (0.068 / m.L) * TS;
+    const font = pitch * 0.64;
+
+    // Qizil gradient: barg asosidan uchiga tomon to'q yoqutdan yorqin olovrang-qizil/pushtigacha
+    const textGrad = x.createLinearGradient(0, TS, 0, 0);
+    textGrad.addColorStop(0.0, '#b80028');
+    textGrad.addColorStop(0.35, '#e60039');
+    textGrad.addColorStop(0.7, '#ff2e5b');
+    textGrad.addColorStop(1.0, '#ff8aa8');
+
+    // Zaxro ismi uchun tillarang-qizil gradient
+    const nameGrad = x.createLinearGradient(0, TS, 0, 0);
+    nameGrad.addColorStop(0.0, '#ffbe55');
+    nameGrad.addColorStop(0.5, '#ffe08a');
+    nameGrad.addColorStop(1.0, '#fff2c2');
+
+    let i = g * 5, n = g;
+    x.textBaseline = 'middle';
+
+    for (let y = TS - pitch * 0.55; y > pitch * 0.7; y -= pitch) {
+      const sx = m.L / m.W(y / TS);
+      const room = TS / sx;
+      x.font = `700 ${font}px Georgia, "Times New Roman", serif`;
+      const gap = font * 0.55;
+
+      // Matn barg chegarasida to'liq bo'lmasa ham harf bilan tugashi uchun to'g'ridan-to'g'ri chizamiz
+      x.save();
+      x.translate(TS / 2, y);
+      x.scale(sx, 1);
+      let px = -room / 2;
+
+      while (px < room / 2) {
+        const isName = n % 3 === 1;
+        const s = isName ? FIXED_NAME : PHRASES[i % PHRASES.length];
+        const w = x.measureText(s).width;
+
+        x.shadowColor = o_shadow(isName);
+        x.shadowBlur = isName ? 6 : 2;
+        x.fillStyle = isName ? '#ffffff' : textGrad;
+        x.fillText(s, px, 0);
+
+        px += w + gap;
+        n++;
+        if (!isName) i++;
+      }
+      x.restore();
+
+      // Qatorlar orasidagi nozik zar nuqtalar
+      const dy = y - pitch / 2;
+      const step = 0.028;
+      const half = m.W(dy / TS) * 0.48;
+      x.shadowColor = '#ff3366';
+      x.shadowBlur = 3;
+      for (let d = -half, k = 0; d <= half; d += step, k++) {
+        x.fillStyle = k % 5 ? 'rgba(255, 70, 110, 0.85)' : 'rgba(255, 220, 230, 0.95)';
+        x.beginPath();
+        x.ellipse(
+          TS / 2 + (d / m.W(dy / TS)) * TS,
+          dy,
+          (0.0042 / m.W(dy / TS)) * TS,
+          (0.0042 / m.L) * TS * (k % 5 ? 1 : 1.35),
+          0, 0, 7
+        );
+        x.fill();
+      }
+      x.shadowBlur = 0;
+    }
+    t.needsUpdate = true;
+  });
+}
+
+function o_shadow(isName) {
+  return isName ? 'rgba(255, 220, 235, 0.9)' : '#ff1744';
+}
+
+/* ---------- petals ---------- */
+const flower = new THREE.Group();
+flower.position.y = 1.2;
+scene.add(flower);
+
+const N = 30, NU = 24, NV = 16, petals = [];
+
+function surface(i, u, v, b, out) {
+  const t = i / (N - 1);
+  const phi = i * 2.39996;
+  const L = mix(1.0, 2.4, t);
+  const th0 = mix(mix(0.22, 0.95, t), mix(0.35, 1.62, Math.pow(t, 0.75)), b);
+  const th1 = mix(mix(-0.75, -0.25, t), mix(-0.2, 1.78, Math.pow(t, 1.38)), b);
+  let r = 0.02 + t * 0.34, y = t * -0.16;
+  const steps = 10, ds = (v * L) / steps;
+  for (let s = 0; s < steps; s++) {
+    const q = ((s + 0.5) / steps) * v;
+    const th = mix(th0, th1, q * q);
+    r += Math.sin(th) * ds;
+    y += Math.cos(th) * ds;
+  }
+  let w = mix(0.55, 1.28, t) * (0.2 + 0.8 * Math.sin(Math.min(v / 0.72, 1) * Math.PI / 2));
+  if (v > 0.72) w *= Math.sqrt(1 - Math.pow((v - 0.72) / 0.28, 2) * 0.82);
+  const half = Math.min(w / Math.max(r, w * 0.62), 1.35);
+  const a = phi + u * half;
+  const ripple = Math.sin(u * 5 + i) * 0.06 * v * v * t;
+  const rr = r * (1 - 0.07 * u * u) + u * 0.05 * v;
+  out[0] = rr * Math.cos(a);
+  out[1] = y + ripple + u * u * 0.12 * v * (1 - t * 0.5);
+  out[2] = rr * Math.sin(a);
+}
+
+for (let i = 0; i < N; i++) {
+  const g = new THREE.PlaneGeometry(1, 1, NU, NV);
+  const uv = g.attributes.uv, prm = [];
+  for (let k = 0; k < uv.count; k++) {
+    const U = uv.getX(k), v = uv.getY(k);
+    prm.push([U * 2 - 1, v]);
+    uv.setXY(k, U, 1 - v);
+  }
+
+  const mat = new THREE.MeshBasicMaterial({
+    map: textures[Math.floor((i * G) / N)],
+    side: THREE.DoubleSide,
+    transparent: true,
+    alphaTest: 0.04,
+    depthWrite: true
+  });
+  mat.color.setScalar(mix(0.85, 1.12, i / N));
+
+  // Har ikki tomondan ham harflar to'g'ri o'qilishi uchun
+  mat.onBeforeCompile = sh => {
+    sh.fragmentShader = sh.fragmentShader.replace(
+      '#include <map_fragment>',
+      'diffuseColor *= texture2D(map, gl_FrontFacing ? vec2(1.0 - vMapUv.x, vMapUv.y) : vMapUv);'
+    );
+  };
+  const mesh = new THREE.Mesh(g, mat);
+  mesh.frustumCulled = false;
+  flower.add(mesh);
+
+  // Barg chetlarini ajratib turuvchi qalinroq va yorqin glowli qizil chegara
+  const rimPrm = [];
+  for (let k = 0; k <= 20; k++) rimPrm.push([-1, k / 20]);
+  for (let k = 1; k <= 30; k++) rimPrm.push([-1 + k / 15, 1]);
+  for (let k = 19; k >= 0; k--) rimPrm.push([1, k / 20]);
+  const rimPts = rimPrm.map(() => new THREE.Vector3());
+  const rimMat = new THREE.MeshBasicMaterial({
+    color: 0xff3d6e,
+    transparent: true,
+    opacity: 0.95,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    fog: false
+  });
+  const rim = new THREE.Mesh(new THREE.BufferGeometry(), rimMat);
+  rim.renderOrder = 2;
+  rim.frustumCulled = false;
+  flower.add(rim);
+
+  const dp = Array.from({ length: 480 }, (_, k) =>
+    k < 140 ? rimPrm[(Math.random() * rimPrm.length) | 0] : [R(1, -1), Math.sqrt(R())]
+  );
+  const dust = glitter(new Float32Array(dp.length * 3), 0xff4d7a, 0.015, 0.85);
+  flower.add(dust);
+
+  petals.push({ i, g, prm, mat, rim, rimPrm, rimPts, dust, dp });
+}
+
+const tmp = [0, 0, 0];
+let lastB = -1;
+function shape(b) {
+  if (Math.abs(b - lastB) < 0.001) return;
+  lastB = b;
+  for (const p of petals) {
+    for (const [geo, list] of [[p.g, p.prm], [p.dust.geometry, p.dp]]) {
+      const a = geo.attributes.position;
+      for (let k = 0; k < list.length; k++) {
+        surface(p.i, list[k][0], list[k][1], b, tmp);
+        a.setXYZ(k, tmp[0], tmp[1], tmp[2]);
+      }
+      a.needsUpdate = true;
+    }
+    // Qalin glowli chegara (TubeGeometry) ni yangilash
+    for (let k = 0; k < p.rimPrm.length; k++) {
+      surface(p.i, p.rimPrm[k][0], p.rimPrm[k][1], b, tmp);
+      p.rimPts[k].set(tmp[0], tmp[1], tmp[2]);
+    }
+    const oldGeo = p.rim.geometry;
+    p.rim.geometry = new THREE.TubeGeometry(
+      new THREE.CatmullRomCurve3(p.rimPts),
+      44,
+      0.0085,
+      5,
+      false
+    );
+    oldGeo.dispose();
+  }
+}
+
+/* ---------- stem & leaves ---------- */
+const curve = new THREE.CatmullRomCurve3(
+  [[0, 1.2, 0], [0.06, -0.3, 0], [-0.18, -1.8, 0.05], [0.04, -3.2, 0], [-0.05, -4.4, 0]].map(
+    a => new THREE.Vector3(...a)
+  )
+);
+
+{
+  const pts = [];
+  for (let k = 0; k < 5000; k++) {
+    const p = curve.getPoint(R()), a = R(6.283);
+    pts.push(p.x + Math.cos(a) * 0.055, p.y, p.z + Math.sin(a) * 0.055);
+  }
+  for (let k = 0; k < 5; k++) {
+    const a = k * 1.2566;
+    for (let j = 0; j < 220; j++) {
+      const v = R(), w = R(1, -1) * 0.13 * (1 - v), r = v * 0.95;
+      pts.push(Math.cos(a) * r - Math.sin(a) * w, 1.18 - v * v * 0.4, Math.sin(a) * r + Math.cos(a) * w);
+    }
+  }
+  scene.add(glitter(new Float32Array(pts), 0x45e09e, 0.015));
+}
+
+function leaf(at, dir, len, wid, lift) {
+  const base = curve.getPoint(at), pts = [];
+  for (let k = 0; k < 2600; k++) {
+    const v = R(), u = k < 500 ? (R() < 0.5 ? -1 : 1) : k < 700 ? R(0.05, -0.05) : R(1, -1);
+    const x = v * len, w = u * wid * Math.sin(Math.PI * Math.pow(v, 0.8));
+    pts.push(base.x + dir * x, base.y + lift * v - 0.35 * v * v + Math.abs(w) * 0.18, base.z + w);
+  }
+  scene.add(glitter(new Float32Array(pts), 0x39cf8d, 0.014, 0.9));
+}
+leaf(0.42, 1, 1.9, 0.55, 1.15);
+leaf(0.57, -1, 1.8, 0.5, 0.8);
+leaf(0.76, 1, 1.15, 0.26, 0.9);
+
+/* ---------- stars & swirl ---------- */
+{
+  const s = [];
+  for (let k = 0; k < 700; k++) {
+    const a = R(6.283), r = R(30, 9);
+    s.push(Math.cos(a) * r, R(18, -18), Math.sin(a) * r);
+  }
+  scene.add(glitter(new Float32Array(s), 0xfff0f5, 0.065));
+}
+
+const swirl = (() => {
+  const s = [];
+  for (let k = 0; k < 1800; k++) {
+    const q = R(), a = q * 14 + (k % 2) * 3.14, r = 2.3 + 0.7 * Math.sin(q * 9) + R(0.12, -0.12);
+    s.push(Math.cos(a) * r, -3 + q * 5 + R(0.12, -0.12), Math.sin(a) * r);
+  }
+  const p = glitter(new Float32Array(s), 0xff8095, 0.012, 0.55);
+  scene.add(p);
+  return p;
+})();
+
+/* ---------- timeline ---------- */
+const KEYS = [
+  [0, 17, 0.08, -0.3, -0.9, 0, 0],
+  [4, 15, 0.1, 0, -0.9, 0, 0],
+  [10, 13, 0.95, 0.5, 0.2, 1, 0],
+  [12, 11, 1.3, 0.6, 1.4, 1, 1],
+  [15, 11, 1.3, 0.8, 1.4, 1, 1],
+  [19, 3.6, 0.85, 1.3, 1.6, 1, 0],
+  [22, 3.6, 0.8, 2.1, 1.6, 1, 0],
+  [26, 15.5, 0.62, 2.9, -0.2, 1, 0],
+  [28, 14, 0.85, 3.1, 0.2, 1, 1]
+];
+const END = KEYS[KEYS.length - 1][0];
+let t0 = performance.now(), clock = 0, fit = 1;
+
+function resize() {
+  const w = innerWidth, h = innerHeight;
+  camera.aspect = w / h;
+  camera.updateProjectionMatrix();
+  renderer.setSize(w, h);
+  composer.setPixelRatio(DPR);
+  composer.setSize(w, h);
+  uni.uPx.value = h * DPR * 0.75;
+  fit = Math.max(1, 0.66 / camera.aspect);
+}
+addEventListener('resize', resize);
+resize();
+drawTextures();
+
+renderer.setAnimationLoop(() => {
+  clock = Math.min((performance.now() - t0) / 1000, END);
+  uni.uT.value = performance.now() / 1000;
+  uni.uA.value = clamp(clock / 3.8);
+
+  let j = 0;
+  while (j < KEYS.length - 2 && clock > KEYS[j + 1][0]) j++;
+  const A = KEYS[j], B = KEYS[j + 1];
+  const k = ease((clock - A[0]) / (B[0] - A[0]));
+  const v = A.map((a, i) => mix(a, B[i], k));
+
+  shape(v[5]);
+
+  const solid = ease((clock - 2.5) / 2);
+  for (const p of petals) {
+    p.mat.opacity = solid * 0.9;
+    p.mat.alphaTest = Math.min(0.04, solid * 0.5);
+    p.mat.visible = solid > 0.01;
+    p.rim.material.opacity = solid * 0.95;
+    p.dust.material.uniforms.uO.value = mix(0.85, 0.5, solid);
+  }
+
+  if (clock < END) {
+    const d = v[1] * fit, el = v[2], az = v[3], ty = v[4];
+    camera.position.set(
+      d * Math.cos(el) * Math.sin(az),
+      ty + d * Math.sin(el),
+      d * Math.cos(el) * Math.cos(az)
+    );
+    controls.target.set(0, ty, 0);
+    camera.lookAt(controls.target);
+  } else {
+    controls.enabled = true;
+    controls.update();
+  }
+
+  swirl.rotation.y = uni.uT.value * 0.25;
+  const far = camera.position.distanceTo(controls.target);
+  scene.fog.near = Math.max(0.1, far - 1.6);
+  scene.fog.far = far + 4.5;
+  composer.render();
+});
+
+window.__seek = s => { t0 = performance.now() - s * 1000; };
+</script>
+<script>
+  setTimeout(() => {
+    if (!document.querySelector('canvas')) {
+      document.getElementById('err').textContent =
+        '3D yuklanmadi. Internetni tekshirib, sahifani yangilang.';
+    }
+  }, 8000);
+</script>
+</body>
+</html>
+```
